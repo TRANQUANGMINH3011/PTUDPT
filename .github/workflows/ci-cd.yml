@@ -89,50 +89,54 @@ jobs:
           npm run typecheck
 
   # ===========================================================================
-  # STAGE 3: SECURITY SCAN (Quét lỗ hổng Docker Image bằng Trivy)
+  # STAGE 3: SECURITY SCAN (Build song song có GHA cache + quét lỗ hổng bằng Trivy)
   # ===========================================================================
   scan:
-    name: "3. Security Scan (Trivy)"
+    name: "3. Security Scan (${{ matrix.service }})"
     needs: test
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - service: backend
+            context: ./backend
+            dockerfile: ./backend/Dockerfile
+          - service: frontend
+            context: ./frontend
+            dockerfile: ./frontend/Dockerfile
+          - service: sync-service
+            context: ./distributed/sync-service
+            dockerfile: ./distributed/sync-service/Dockerfile
     steps:
       - name: Checkout source code
         uses: actions/checkout@v4
 
-      - name: Normalize lowercase GHCR image prefix
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Compute lowercase GHCR image name
+        id: meta
         run: |
-          IMAGE_PREFIX_LOWER=$(echo "${{ env.IMAGE_PREFIX }}" | tr '[:upper:]' '[:lower:]')
-          echo "IMAGE_PREFIX_LOWER=${IMAGE_PREFIX_LOWER}" >> "$GITHUB_ENV"
+          IMAGE_NAME=$(echo "${{ env.IMAGE_PREFIX }}-${{ matrix.service }}" | tr '[:upper:]' '[:lower:]')
+          echo "image=${IMAGE_NAME}" >> "$GITHUB_OUTPUT"
 
-      - name: Build local Docker images for scanning
-        run: |
-          docker build -t "${{ env.IMAGE_PREFIX_LOWER }}-backend:scan" ./backend
-          docker build -t "${{ env.IMAGE_PREFIX_LOWER }}-frontend:scan" ./frontend
-          docker build -t "${{ env.IMAGE_PREFIX_LOWER }}-sync-service:scan" ./distributed/sync-service
+      - name: Build local Docker image with GHA cache
+        uses: docker/build-push-action@v6
+        with:
+          context: ${{ matrix.context }}
+          file: ${{ matrix.dockerfile }}
+          load: true
+          tags: ${{ steps.meta.outputs.image }}:scan
+          cache-from: type=gha,scope=${{ matrix.service }}
+          cache-to: type=gha,mode=max,scope=${{ matrix.service }}
 
-      - name: Scan Backend image with Trivy
+      - name: Scan image with Trivy
         uses: aquasecurity/trivy-action@v0.36.0
         with:
-          image-ref: "${{ env.IMAGE_PREFIX_LOWER }}-backend:scan"
+          image-ref: "${{ steps.meta.outputs.image }}:scan"
           format: "table"
-          exit-code: "0"
-          severity: "CRITICAL,HIGH"
-
-      - name: Scan Frontend image with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: "${{ env.IMAGE_PREFIX_LOWER }}-frontend:scan"
-          format: "table"
-          # Đổi thành exit-code: '1' để bật strict mode.
-          exit-code: "0"
-          severity: "CRITICAL,HIGH"
-
-      - name: Scan Sync Service image with Trivy
-        uses: aquasecurity/trivy-action@v0.36.0
-        with:
-          image-ref: "${{ env.IMAGE_PREFIX_LOWER }}-sync-service:scan"
-          format: "table"
-          # Đổi thành exit-code: '1' để bật strict mode.
+          # Đổi thành exit-code: '1' để bật strict mode (chặn pipeline khi có CRITICAL/HIGH).
           exit-code: "0"
           severity: "CRITICAL,HIGH"
 
